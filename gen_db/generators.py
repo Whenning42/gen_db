@@ -78,6 +78,31 @@ STREET_NAMES = [
 ]
 STREET_TYPES = ["St", "Ave", "Blvd", "Dr", "Ln", "Rd", "Way", "Ct", "Pl"]
 STREET_DIRS = ["", "N", "S", "E", "W"]
+
+HOBBIES = [
+    "Hiking", "Painting", "Chess", "Gardening", "Photography", "Cycling",
+    "Cooking", "Reading", "Fishing", "Yoga", "Woodworking", "Running",
+    "Knitting", "Gaming", "Surfing", "Archery", "Pottery", "Dancing",
+    "Birdwatching", "Climbing",
+]
+
+PRODUCT_CATEGORIES = [
+    "Electronics", "Clothing", "Furniture", "Food", "Tools", "Toys",
+    "Books", "Sports", "Automotive", "Health",
+]
+
+PRODUCT_ADJS = [
+    "Ultra", "Pro", "Mega", "Prime", "Swift", "Eco", "Smart", "Flex",
+    "Turbo", "Max", "Lite", "Nova", "Vivid", "Pure", "Bold",
+    "Silk", "Weave", "Blend", "Glaze", "Matte", "Linen", "Frost",
+    "Fizz", "Buzz", "Zest", "Glow", "Crisp", "Bloom", "Flash", "Drift",
+]
+PRODUCT_NOUNS = [
+    "Widget", "Gadget", "Cell", "Disc", "Core", "Coil", "Ring", "Pad",
+    "Band", "Cube", "Chip", "Link", "Sync", "Pulse", "Pixel", "Node",
+    "Paste", "Crystal", "Pen", "Stick", "Rack", "Brush", "Clasp", "Spool",
+    "Crate", "Jar", "Pouch", "Sheet", "Bolt", "Tile", "Cap",
+]
 # fmt: on
 
 
@@ -106,4 +131,10 @@ StreetAddresses = CombinatorialNames(
     STREET_NAMES,
     STREET_TYPES,
     fmt=lambda p: f"{p[0]} {p[1]} {p[2]} {p[3]}".replace("  ", " "),
+)
+
+ProductNames = CombinatorialNames(
+    PRODUCT_ADJS,
+    PRODUCT_NOUNS,
+    fmt=lambda p: f"{p[0]} {p[1]}",
 )

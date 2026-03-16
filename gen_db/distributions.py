@@ -33,8 +33,8 @@ class Sample(Distribution):
             weights = np.array(weights)
 
         self.vals = vals
-        self.weights = weights
-        self.weights /= np.sum(self.weights)  # type: ignore
+        self.weights = np.asarray(weights, dtype=float)
+        self.weights /= np.sum(self.weights)
 
     def sample(self, n: int):
         return np.random.choice(self.vals, size=n, p=self.weights)
@@ -47,3 +47,35 @@ class Map(Distribution):
 
     def sample(self, n: int):
         return self.fn(*[val.sample(n) for val in self.args])
+
+
+class SampleList(Distribution):
+    """Sample a variable-length subset per row. Returns an array of lists."""
+
+    def __init__(self, vals, min_count, max_count):
+        self.vals = np.array(vals)
+        self.min_count = min_count
+        self.max_count = max_count
+
+    def sample(self, n: int):
+        counts = np.random.randint(self.min_count, self.max_count + 1, size=n)
+        result = np.empty(n, dtype=object)
+        for i in range(n):
+            result[i] = list(np.random.choice(self.vals, size=counts[i], replace=False))
+        return result
+
+
+class CategoryDist(Distribution):
+    """Sample a normalized weight vector over num_categories for each row."""
+
+    def __init__(self, num_categories, exp=2):
+        self.num_categories = num_categories
+        self.exp = exp
+
+    def sample(self, n: int):
+        raw = np.random.power(self.exp, size=(n, self.num_categories))
+        normed = raw / raw.sum(axis=1, keepdims=True)
+        result = np.empty(n, dtype=object)
+        for i in range(n):
+            result[i] = normed[i]
+        return result

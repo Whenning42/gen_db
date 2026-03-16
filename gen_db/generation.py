@@ -11,8 +11,9 @@ class Distribution(abc.ABC):
 
 
 class Gen:
-    def __init__(self, **kwargs):
+    def __init__(self, hidden_fields=None, **kwargs):
         self.distributions: dict[str, Distribution] = kwargs
+        self.hidden_fields: set[str] = set(hidden_fields or [])
 
     def generate(self, n: int) -> pd.DataFrame:
         sampled = {}
@@ -21,4 +22,6 @@ class Gen:
         if "id" not in self.distributions:
             sampled["id"] = np.random.permutation(np.arange(n))
 
-        return pd.DataFrame(sampled)
+        df = pd.DataFrame(sampled)
+        df.attrs["hidden_fields"] = self.hidden_fields
+        return df
