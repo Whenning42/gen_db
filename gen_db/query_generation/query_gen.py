@@ -1,0 +1,301 @@
+from __future__ import annotations
+
+import itertools
+import random
+from collections import defaultdict
+from dataclasses import dataclass
+
+
+@dataclass
+class JoinSpec:
+    table_a: str
+    col_a: str
+    table_b: str
+    col_b: str
+
+
+class Schema:
+    def __init__(self, tables: list[str], joinable_fields: list[list[str]]):
+        self._tables = tables
+        self._joinables: dict[str, list[JoinSpec]] = defaultdict(list)
+
+        for field in joinable_fields:
+            for a, b in itertools.product(field, field):
+                table_a, col_a = a.split(".")
+                table_b, col_b = b.split(".")
+                if table_a not in tables:
+                    raise ValueError(f"Unknown table: {table_a}")
+                if table_b not in tables:
+                    raise ValueError(f"Unknown table: {table_b}")
+
+                join = JoinSpec(table_a, col_a, table_b, col_b)
+                self._joinables[table_a].append(join)
+                self._joinables[table_b].append(join)
+
+    def tables(self) -> list[str]:
+        return self._tables
+
+    def joinables(self, table_a: str, table_b: str | None = None) -> list[JoinSpec]:
+        if table_b is None:
+            return self._joinables[table_a]
+
+        ret = []
+        for join in self._joinables[table_a]:
+            if table_b is not join.table_b:
+                continue
+            ret.append(join)
+        return ret
+
+
+class Node:
+    def __init__(
+        self,
+        parent_a: Node | None,
+        parent_b: Node | None,
+        col_a: str | None,
+        col_b: str | None,
+        table_literal: str | None,
+        children: list[Node],
+        depth: int,
+    ):
+        self._parent_a = parent_a
+        self._parent_b = parent_b
+        self._col_a = (col_a,)
+        self._col_b = (col_b,)
+        self._table_literal = table_literal
+        self._children = children
+        self._depth = depth
+
+    def assign(self, other: Node):
+        self._parent_a = other._parent_b
+        self._parent_b = other._parent_b
+        self._col_a = other._col_a
+        other._col_b = other._col_b
+        self._table_literal = other._table_literal
+        self._children = other._children
+        self._depth = other._depth
+
+    def is_literal(self) -> bool:
+        return self._table_literal is not None
+
+    def literal(self) -> str:
+        assert self._table_literal is not None
+        return self._table_literal
+
+    def update_parent(self, old_parent: Node, new_parent: Node):
+        assert self._parent_a is old_parent or self._parent_b is old_parent
+        if self._parent_a is old_parent:
+            self._parent_a = new_parent
+        if self._parent_b is old_parent:
+            self._parent_b = new_parent
+
+    def children(self) -> list[Node]:
+        return self._children
+
+    def depth(self) -> int:
+        return self._depth
+
+    @staticmethod
+    def make_literal(table: str, children: list[Node], depth: int) -> Node:
+        return Node(None, None, None, None, table, children, depth)
+
+    @staticmethod
+    def make_join(
+        a: Node, b: Node, col_a: str, col_b: str, children: list[Node], depth: int
+    ) -> Node:
+        return Node(
+            a,
+            b,
+            col_a,
+            col_b,
+            None,
+            children,
+            depth,
+        )
+
+    @staticmethod
+    def unary_grow(n: Node, join: JoinSpec) -> tuple[Node, Node]:
+        # Given a self node `s` and two tables to join (a, b) via `join`,
+        # performs this graph update (parenthesis denote inputs/outputs):
+        #
+        #               (a)   (b)
+        #                 \   /
+        #  (n)    y   ->    n     y
+        #    \   /           \   /
+        #      z               z
+        #
+
+        assert join.table_a == n._table_literal
+        assert n._table_literal is not None
+
+        a = Node.make_literal(n._table_literal, children=[n], depth=n.depth() + 1)
+        b = Node.make_literal(join.table_b, children=[n], depth=n.depth() + 1)
+
+        n._parent_a = a
+        n._parent_b = b
+        n._col_a = join.col_a
+        n._col_b = join.col_b
+        n._table_literal = None
+        return a, b
+
+    @staticmethod
+    def binary_grow(a: Node, b: Node, join: JoinSpec):
+        # Given two joinable nodes `a` and `b` and a join spec for the two nodes
+        # replaces the two nodes in the join DAG with the CTE representing their
+        # join.
+        #
+        # This operation looks like this (parenthesis denote inputs/outputs):
+        #
+        #                              a     b
+        #                               \   /
+        #   w   (a)  (b)    y   ->   w   (n)   y
+        #    \ /       \   /          \  / \  /
+        #     x          z             x     z
+        #
+
+        n = Node.make_join(
+            a,
+            b,
+            join.col_a,
+            join.col_b,
+            a.children() + b.children(),
+            max(a.depth(), b.depth()),
+        )
+        a._children = [n]
+        b._children = [n]
+        a._depth += 1
+        b._depth += 1
+
+        for child in a.children():
+            child.update_parent(a, n)
+        for child in b.children():
+            child.update_parent(b, n)
+
+        return n
+
+
+def sample_binary_join(active: list[Node]) -> tuple[Node, Node, JoinSpec] | None:
+    def shuffled(l):
+        return random.sample(l, len(l))
+
+    pairs = itertools.product(active, shuffled(active))
+    for a, b in pairs:
+        if a is b:
+            continue
+
+        possible_joins = schema.joinables(a.literal(), b.literal())
+        if len(possible_joins) > 0:
+            return a, b, random.choice(possible_joins)
+    return None
+
+
+def update_active(case: str, active: list[Node], a: Node, b: Node, fan_out: bool):
+    if case == "binary_grow":
+        assert a in active
+        assert b in active
+        if random.random() > 0.5:
+            a, b = b, a
+        if not fan_out:
+            active.remove(b)
+
+    elif case == "unary_grow":
+        if random.random() > 0.5:
+            a, b = b, a
+        active.append(a)
+        if fan_out:
+            active.append(b)
+
+    else:
+        raise ValueError(f"Unknown update_active case: {case}")
+
+
+def sample_query(max_depth, max_count, schema, p_fan_out=0.3, p_fan_in=0.3):
+    root = Node.make_literal(random.choice(schema.tables()), children=[], depth=1)
+    active = [root]
+    count = 1
+    depth = 1
+
+    retries = 1
+    while retries > 0:
+        fan_out = random.random() < p_fan_out
+        fan_in = random.random() < p_fan_in
+
+        # Note: We only generate CTE's with a fan-in of two, we can only
+        # generate queries where CTEs are used at most two times. This is a fine
+        # limitation for our needs.
+        if fan_in and len(active) > 1:  # Binary grow case
+            ret = sample_binary_join(active)
+            if ret is None:
+                retries -= 1
+                continue
+            a, b, join_spec = ret
+
+            _ = Node.binary_grow(a, b, join_spec)
+            update_active("binary_grow", active, a, b, fan_out)
+            depth = max(depth, a.depth(), b.depth())
+            count += 1
+
+        else:  # Unary grow case
+            n = random.choice(active)
+            possible_joins = schema.joinables(n)
+            if len(possible_joins) == 0:
+                retries -= 1
+                continue
+
+            active.remove(n)
+            a, b = Node.unary_grow(n, random.choice(possible_joins))
+            update_active("unary_grow", active, a, b, fan_out)
+            depth = max(a.depth(), b.depth())
+            count += 1
+
+        retries = 10
+        if count == max_count or depth == max_depth:
+            break
+    return root
+
+
+def print_query(root: Node):
+    print(id(root))
+    if root.is_literal():
+        print(root.literal())
+    else:
+        assert root._parent_a is not None
+        assert root._parent_b is not None
+        print_query(root._parent_a)
+        print_query(root._parent_b)
+
+
+if __name__ == "__main__":
+    schema = Schema(
+        tables=["cities", "companies", "people", "products", "orders"],
+        joinable_fields=[
+            [
+                "cities.id",
+                "companies.city_id",
+                "people.work_city",
+                "products.made_in",
+                "orders.bought_in",
+            ],
+            [
+                "companies.id",
+                "people.employer",
+                "products.manufacturer",
+                "products.supplier",
+                "orders.retailer",
+            ],
+            [
+                "people.id",
+                "people.friend",
+                "orders.buyer",
+                "orders.sales_person",
+            ],
+            [
+                "products.id",
+                "products.designer",
+                "orders.product",
+            ],
+        ],
+    )
+
+    q = sample_query(4, 4, schema, 0.3, 0.3)
+    print_query(q)
