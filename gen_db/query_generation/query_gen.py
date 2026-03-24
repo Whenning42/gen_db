@@ -21,6 +21,9 @@ class Schema:
 
         for field in joinable_fields:
             for a, b in itertools.product(field, field):
+                if a == b:
+                    continue
+
                 table_a, col_a = a.split(".")
                 table_b, col_b = b.split(".")
                 if table_a not in tables:
@@ -28,9 +31,10 @@ class Schema:
                 if table_b not in tables:
                     raise ValueError(f"Unknown table: {table_b}")
 
-                join = JoinSpec(table_a, col_a, table_b, col_b)
-                self._joinables[table_a].append(join)
-                self._joinables[table_b].append(join)
+                join_a = JoinSpec(table_a, col_a, table_b, col_b)
+                self._joinables[table_a].append(join_a)
+                join_b = JoinSpec(table_b, col_b, table_a, col_a)
+                self._joinables[table_b].append(join_b)
 
     def tables(self) -> list[str]:
         return self._tables
@@ -41,7 +45,7 @@ class Schema:
 
         ret = []
         for join in self._joinables[table_a]:
-            if table_b is not join.table_b:
+            if table_b != join.table_b:
                 continue
             ret.append(join)
         return ret
@@ -60,17 +64,17 @@ class Node:
     ):
         self._parent_a = parent_a
         self._parent_b = parent_b
-        self._col_a = (col_a,)
-        self._col_b = (col_b,)
+        self._col_a = col_a
+        self._col_b = col_b
         self._table_literal = table_literal
         self._children = children
         self._depth = depth
 
     def assign(self, other: Node):
-        self._parent_a = other._parent_b
+        self._parent_a = other._parent_a
         self._parent_b = other._parent_b
         self._col_a = other._col_a
-        other._col_b = other._col_b
+        self._col_b = other._col_b
         self._table_literal = other._table_literal
         self._children = other._children
         self._depth = other._depth
@@ -133,8 +137,8 @@ class Node:
 
         n._parent_a = a
         n._parent_b = b
-        n._col_a = join.col_a
-        n._col_b = join.col_b
+        n._col_a = f"{join.table_a}.{join.col_a}"
+        n._col_b = f"{join.table_b}.{join.col_b}"
         n._table_literal = None
         return a, b
 
@@ -161,26 +165,33 @@ class Node:
             a.children() + b.children(),
             max(a.depth(), b.depth()),
         )
-        a._children = [n]
-        b._children = [n]
-        a._depth += 1
-        b._depth += 1
 
         for child in a.children():
             child.update_parent(a, n)
         for child in b.children():
             child.update_parent(b, n)
+        a._children = [n]
+        b._children = [n]
+
+        a._depth += 1
+        b._depth += 1
 
         return n
 
 
-def sample_binary_join(active: list[Node]) -> tuple[Node, Node, JoinSpec] | None:
+def sample_binary_join(
+    active: list[Node], schema: Schema
+) -> tuple[Node, Node, JoinSpec] | None:
     def shuffled(l):
         return random.sample(l, len(l))
 
     pairs = itertools.product(active, shuffled(active))
     for a, b in pairs:
         if a is b:
+            continue
+
+        # Skip sibling nodes that can lead to degenerate queries.
+        if len(set(a.children()).intersection(set(b.children()))) > 0:
             continue
 
         possible_joins = schema.joinables(a.literal(), b.literal())
@@ -209,13 +220,16 @@ def update_active(case: str, active: list[Node], a: Node, b: Node, fan_out: bool
         raise ValueError(f"Unknown update_active case: {case}")
 
 
-def sample_query(max_depth, max_count, schema, p_fan_out=0.3, p_fan_in=0.3):
+def sample_query(
+    max_depth: int, max_count: int, schema: Schema, p_fan_out=0.3, p_fan_in=0.3
+):
     root = Node.make_literal(random.choice(schema.tables()), children=[], depth=1)
     active = [root]
     count = 1
     depth = 1
 
-    retries = 1
+    NUM_RETRIES = 10
+    retries = NUM_RETRIES
     while retries > 0:
         fan_out = random.random() < p_fan_out
         fan_in = random.random() < p_fan_in
@@ -224,7 +238,7 @@ def sample_query(max_depth, max_count, schema, p_fan_out=0.3, p_fan_in=0.3):
         # generate queries where CTEs are used at most two times. This is a fine
         # limitation for our needs.
         if fan_in and len(active) > 1:  # Binary grow case
-            ret = sample_binary_join(active)
+            ret = sample_binary_join(active, schema)
             if ret is None:
                 retries -= 1
                 continue
@@ -237,7 +251,7 @@ def sample_query(max_depth, max_count, schema, p_fan_out=0.3, p_fan_in=0.3):
 
         else:  # Unary grow case
             n = random.choice(active)
-            possible_joins = schema.joinables(n)
+            possible_joins = schema.joinables(n.literal())
             if len(possible_joins) == 0:
                 retries -= 1
                 continue
@@ -248,21 +262,23 @@ def sample_query(max_depth, max_count, schema, p_fan_out=0.3, p_fan_in=0.3):
             depth = max(a.depth(), b.depth())
             count += 1
 
-        retries = 10
+        retries = NUM_RETRIES
         if count == max_count or depth == max_depth:
             break
     return root
 
 
-def print_query(root: Node):
-    print(id(root))
-    if root.is_literal():
-        print(root.literal())
-    else:
-        assert root._parent_a is not None
-        assert root._parent_b is not None
-        print_query(root._parent_a)
-        print_query(root._parent_b)
+def format_query(n: Node, indent: int = 0) -> str:
+    prefix = "  " * indent
+    if n.is_literal():
+        return f"{prefix}{n.literal()}"
+
+    lines = [
+        f"{prefix}JOIN ON {n._col_a} = {n._col_b}",
+        format_query(n._parent_a, indent + 1),
+        format_query(n._parent_b, indent + 1),
+    ]
+    return "\n".join(lines)
 
 
 if __name__ == "__main__":
@@ -297,5 +313,8 @@ if __name__ == "__main__":
         ],
     )
 
-    q = sample_query(4, 4, schema, 0.3, 0.3)
-    print_query(q)
+    for i in range(5):
+        random.seed(i)
+        q = sample_query(6, 6, schema, 0.3, 0.3)
+        print(format_query(q))
+        print()
