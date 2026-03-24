@@ -39,11 +39,15 @@ JOIN {b_name} AS b
     return textwrap.indent(sel_str, prefix)
 
 
-def _build_ctes(n: Node) -> str:
+def _build_ctes(n: Node, visited: set) -> str:
+    if n in visited:
+        return ""
+    visited.add(n)
+
     out = ""
     if not n.is_literal():
-        out += _build_ctes(n.parent_a())
-        out += _build_ctes(n.parent_b())
+        out += _build_ctes(n.parent_a(), visited)
+        out += _build_ctes(n.parent_b(), visited)
 
     table_name = f"table_{n._uuid}"
 
@@ -57,7 +61,7 @@ def _build_ctes(n: Node) -> str:
 def generate_query(n: Node) -> str:
     cte = ""
     if not n.is_literal():
-        cte += f"WITH\n{_build_ctes(n)[:-2]}"
+        cte += f"WITH\n{_build_ctes(n, set())[:-2]}"
 
     table_name = f"table_{n._uuid}"
     return f"""{cte}\nSELECT * FROM {table_name};"""

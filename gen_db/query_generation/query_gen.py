@@ -30,10 +30,20 @@ class Schema:
 
                 table_a, col_a = a.split(".")
                 table_b, col_b = b.split(".")
+
                 if table_a not in tables:
                     raise ValueError(f"Unknown table: {table_a}")
                 if table_b not in tables:
                     raise ValueError(f"Unknown table: {table_b}")
+
+                if col_a not in self._table_columns[table_a]:
+                    raise ValueError(
+                        f"Field {a} isn't in table schema for table: {table_a}"
+                    )
+                if col_b not in self._table_columns[table_b]:
+                    raise ValueError(
+                        f"Field {b} isn't in table schema for table: {table_b}"
+                    )
 
                 join_a = JoinSpec(table_a, col_a, table_b, col_b)
                 self._joinables[table_a].append(join_a)
@@ -58,11 +68,23 @@ class Schema:
         return ret
 
 
+def full_col_name(table: str, table_uuid: int, col: str):
+    return f"{table}_{col}_{table_uuid:02d}"
+
+
 node_uuid = 0
 
 
-def full_col_name(table: str, table_uuid: int, col: str):
-    return f"{table}_{col}_{table_uuid:02d}"
+def _get_node_uuid():
+    global node_uuid
+    out = node_uuid
+    node_uuid += 1
+    return out
+
+
+def _reset_node_uuids():
+    global node_uuid
+    node_uuid = 0
 
 
 class Node:
@@ -76,15 +98,16 @@ class Node:
         children: list[Node],
         depth: int,
         schema: Schema,
+        uuid: int | None = None,
     ):
-        global node_uuid
         self._parent_a = parent_a
         self._parent_b = parent_b
         self._col_a = col_a
         self._col_b = col_b
         self._table_literal = table_literal
-        self._uuid = node_uuid
-        node_uuid += 1
+        if uuid is None:
+            uuid = _get_node_uuid()
+        self._uuid = uuid
         self._children = children
         self._depth = depth
 
@@ -142,9 +165,13 @@ class Node:
 
     @staticmethod
     def make_literal(
-        table: str, children: list[Node], depth: int, schema: Schema
+        table: str,
+        children: list[Node],
+        depth: int,
+        schema: Schema,
+        uuid: int | None = None,
     ) -> Node:
-        return Node(None, None, None, None, table, children, depth, schema)
+        return Node(None, None, None, None, table, children, depth, schema, uuid=uuid)
 
     @staticmethod
     def make_join(
@@ -176,20 +203,26 @@ class Node:
         assert join.table_a == n._table_literal
         assert n._table_literal is not None
 
+        # We keep our table literal UUIDs stable by giving
+        # node `a` both the literal and node UUID from table `n`.
+        # This ensures our full column references stay valid.
         a = Node.make_literal(
-            n._table_literal, children=[n], depth=n.depth() + 1, schema=n._schema
+            n._table_literal,
+            children=[n],
+            depth=n.depth() + 1,
+            schema=n._schema,
+            uuid=n._uuid,
         )
         b = Node.make_literal(
             join.table_b, children=[n], depth=n.depth() + 1, schema=n._schema
         )
+        n._uuid = _get_node_uuid()
 
         n._parent_a = a
         n._parent_b = b
         n._col_a = full_col_name(join.table_a, a._uuid, join.col_a)
         n._col_b = full_col_name(join.table_b, b._uuid, join.col_b)
         n._table_literal = None
-
-        a._uuid, n._uuid = n._uuid, a._uuid
         return a, b
 
     @staticmethod
@@ -207,11 +240,13 @@ class Node:
         #     x          z             x     z
         #
 
+        col_a = full_col_name(a.literal(), a._uuid, join.col_a)
+        col_b = full_col_name(b.literal(), b._uuid, join.col_b)
         n = Node.make_join(
             a,
             b,
-            join.col_a,
-            join.col_b,
+            col_a,
+            col_b,
             a.children() + b.children(),
             max(a.depth(), b.depth()),
         )
@@ -273,6 +308,7 @@ def update_active(case: str, active: list[Node], a: Node, b: Node, fan_out: bool
 def sample_query(
     max_depth: int, max_count: int, schema: Schema, p_fan_out=0.3, p_fan_in=0.3
 ):
+    _reset_node_uuids()
     root = Node.make_literal(
         random.choice(schema.tables()), children=[], depth=1, schema=schema
     )

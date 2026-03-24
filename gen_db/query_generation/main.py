@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import random
 import re
+import sqlite3
+from pathlib import Path
 
-from gen_db.query_generation.query_gen import Schema, sample_query
 from gen_db.query_generation.query_format import generate_query
+from gen_db.query_generation.query_gen import Schema, sample_query
 
 
 def parse_schema_text(schema_txt: str) -> dict[str, list[str]]:
@@ -27,7 +29,7 @@ if __name__ == "__main__":
         joinable_fields=[
             [
                 "cities.id",
-                "companies.city_id",
+                "companies.city",
                 "people.work_city",
                 "products.made_in",
                 "orders.bought_in",
@@ -53,8 +55,26 @@ if __name__ == "__main__":
         ],
     )
 
-    for i in range(1):
+    queries = []
+    for i in range(10):
         random.seed(i)
-        q = sample_query(3, 3, schema, 0.3, 0.3)
-        print(generate_query(q))
-        print()
+        q = sample_query(5, 5, schema, 0.3, 0.3)
+        queries.append(generate_query(q))
+
+    def format_results(cursor, results):
+        out = ""
+        cols = [d[0] for d in cur.description]
+        out += ", ".join(cols) + "\n"
+        lines = ["|".join([str(v) for v in l]) for l in results]
+        out += "\n".join(lines)
+        return out
+
+    db = Path("out/tmp.db")
+    assert db.exists()
+    con = sqlite3.connect(db)
+    for i, q in enumerate(queries):
+        cur = con.execute(q)
+        results = cur.fetchall()
+        print(
+            f"Query {i} gave {len(results)} results, is length: {len(format_results(cur, results)):_}."
+        )
